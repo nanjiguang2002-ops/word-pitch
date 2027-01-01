@@ -7,7 +7,18 @@ self.addEventListener('install',e=>e.waitUntil((async()=>{
  await cache.addAll(shell.map(p=>new URL(p,root).href))
  await self.skipWaiting()
 })()))
-self.addEventListener('activate',e=>e.waitUntil(self.clients.claim()))
+const release='20270101-1'
+self.addEventListener('activate',e=>e.waitUntil((async()=>{
+ const open=await self.clients.matchAll({type:'window',includeUncontrolled:true})
+ await self.clients.claim()
+ for(const client of open){
+  if(!client.url.startsWith(root.href))continue
+  const role=new URL(client.url).searchParams.get('r')==='p'?'parent':'student'
+  const c=await caches.open(cacheName(role))
+  const old=await c.match(new URL('live/'+role+'/app.js',root).href)
+  if(old&&old.headers.get('X-Pitch-Release')!==release){const next=new URL(client.url);next.searchParams.set('refreshApp',release);client.navigate(next.href).catch(()=>{})}
+ }
+})()))
 function channel(role,owner){
  if(channels.has(role))return Promise.resolve(channels.get(role))
  return (async()=>{
@@ -27,10 +38,13 @@ async function load(role,p,owner){
  const c=await caches.open(cacheName(role))
  const key=new URL('live/'+role+p,root).href
  const saved=await c.match(key)
- if(saved)return saved
- const r=await fetch(session.url+'/_play/'+role+p,{headers:{Authorization:'Bearer '+session.auth},credentials:'omit',cache:'no-store',redirect:'error',referrerPolicy:'no-referrer'})
+ if(saved&&(p!=="/app.js"||saved.headers.get("X-Pitch-Release")===release))return saved
+ let r
+ try{r=await fetch(session.url+'/_play/'+role+p,{headers:{Authorization:'Bearer '+session.auth},credentials:'omit',cache:'no-store',redirect:'error',referrerPolicy:'no-referrer'})}
+ catch(err){if(saved)return saved;throw err}
+ if(r.status>=500&&saved)return saved
  if(!r.ok)return new Response('',{status:r.status})
- const out=new Response(await r.arrayBuffer(),{headers:{'Content-Type':r.headers.get('Content-Type'),'Cache-Control':'private,no-store','X-Content-Type-Options':'nosniff'}})
+ const out=new Response(await r.arrayBuffer(),{headers:{'Content-Type':r.headers.get('Content-Type'),'Cache-Control':'private,no-store','X-Content-Type-Options':'nosniff','X-Pitch-Release':release}})
  try{await c.put(key,out.clone())}catch{}
  return out
 }
