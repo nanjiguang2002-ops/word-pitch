@@ -4,10 +4,15 @@ const shell=['index.html','launch.js','student.png','parent.png']
 const channels=new Map()
 self.addEventListener('install',e=>e.waitUntil((async()=>{
  const cache=await caches.open(V)
- await cache.addAll(shell.map(p=>new URL(p,root).href))
+ await Promise.all(shell.map(async p=>{
+  const address=new URL(p,root).href
+  try{await cache.add(new Request(address,{cache:'reload'}))}
+  catch(e){if(!await cache.match(address)&&!p.endsWith('.png'))throw e}
+ }))
  await self.skipWaiting()
 })()))
-const release='20270101-1'
+const release='20270102-r1'
+const assist="// Used only on an older, previously cached bundle. Leave its outbox intact.\n;(()=>{\n const panel=document.createElement('div')\n panel.style.cssText='position:sticky;top:0;z-index:1000;padding:10px;background:#fff0bd;color:#413100;text-align:center;font-size:14px;line-height:1.45'\n panel.setAttribute('role','status')\n document.body.prepend(panel)\n const old=typeof group!=='function'\n const warn=()=>{panel.textContent=old?'当前是离线旧版，复习仍需五次。正在重试更新，请保留本机数据。':'已打开离线版本，联网后将自动更新。'}\n warn()\n let fetching=false,ready=false\n async function update(){\n  if(document.hidden||fetching||!navigator.onLine)return\n  fetching=true\n  try{\n   if(!ready){\n    const response=await window.pitch.api('/access',{cache:'no-store'})\n    if(!response.ok)return\n    const js=await fetch(window.pitch.path+'/app.js?verify=1',{cache:'no-store'})\n    if(!js.ok||js.headers.get('X-Pitch-Release')!=='20270102-r1')return\n    await js.arrayBuffer()\n    ready=true\n   }\n   if(view==='conflict'){panel.textContent='请先核对两端进度，处理后再更新。';return}\n   if(busy||box.dirty||box.packet||box.events?.length||box.queue?.length||box.marks?.length){\n    panel.textContent='新版本已就绪，正在同步本机进度。请勿清除缓存。'\n    if(!busy)sync()\n    return\n   }\n   if(!['home','dash','settings','connect'].includes(view)){\n    panel.textContent='新版本已就绪，回到首页即可切换。'\n    return\n   }\n   panel.textContent='进度已保存，正在切换到新版本…'\n   location.reload()\n  }catch{warn()}finally{fetching=false}\n }\n window.addEventListener('online',update)\n window.addEventListener('pageshow',update)\n document.addEventListener('visibilitychange',update)\n document.addEventListener('click',()=>{if(ready)setTimeout(update,80)})\n setTimeout(update,1200);setInterval(update,6500)\n})()\n"
 self.addEventListener('activate',e=>e.waitUntil((async()=>{
  const open=await self.clients.matchAll({type:'window',includeUncontrolled:true})
  await self.clients.claim()
@@ -33,6 +38,11 @@ function channel(role,owner){
   })
  })()
 }
+async function fallback(saved,p){
+ if(p!='/app.js')return saved
+ const src=await saved.text()
+ return new Response(src+'\n'+assist,{headers:{'Content-Type':'text/javascript; charset=utf-8','Cache-Control':'no-store'}})
+}
 async function load(role,p,owner){
  const session=await channel(role,owner)
  const c=await caches.open(cacheName(role))
@@ -41,10 +51,15 @@ async function load(role,p,owner){
  if(saved&&(p!=="/app.js"||saved.headers.get("X-Pitch-Release")===release))return saved
  let r
  try{r=await fetch(session.url+'/_play/'+role+p,{headers:{Authorization:'Bearer '+session.auth},credentials:'omit',cache:'no-store',redirect:'error',referrerPolicy:'no-referrer'})}
- catch(err){if(saved)return saved;throw err}
- if(r.status>=500&&saved)return saved
+ catch(err){if(saved)return fallback(saved,p);throw err}
+ if((r.status>=500||r.status===404||r.status===408)&&saved)return fallback(saved,p)
  if(!r.ok)return new Response('',{status:r.status})
- const out=new Response(await r.arrayBuffer(),{headers:{'Content-Type':r.headers.get('Content-Type'),'Cache-Control':'private,no-store','X-Content-Type-Options':'nosniff','X-Pitch-Release':release}})
+ const bytes=await r.arrayBuffer()
+ if(p==='/app.js'&&!new TextDecoder().decode(bytes).includes('单词主场 0.8.7-r1')){
+  if(saved)return fallback(saved,p)
+  return new Response('',{status:503})
+ }
+ const out=new Response(bytes,{headers:{'Content-Type':r.headers.get('Content-Type'),'Cache-Control':'private,no-store','X-Content-Type-Options':'nosniff','X-Pitch-Release':release}})
  try{await c.put(key,out.clone())}catch{}
  return out
 }
